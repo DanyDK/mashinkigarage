@@ -1443,7 +1443,8 @@ async function pullGist() {
 }
 
 async function createGist() {
-  const token = store.get('garageToken') || $('#tokenInput').value.trim();
+  // приоритет — токен из поля, иначе сохранённый
+  const token = $('#tokenInput').value.trim() || store.get('garageToken');
   if (!token) return toast('Сначала введи токен');
   store.set('garageToken', token);
   $('#tokenInput').value = '';
