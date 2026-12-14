@@ -310,11 +310,7 @@ tbody tr:hover td{background:var(--panel2)}
     <!-- Статистика -->
     <section class="cards" id="cards"></section>
 
-    <!-- Разбивка по масштабу и производителю -->
-    <section class="panel">
-      <h2>По масштабу и производителю</h2>
-      <div id="scaleBreakdown"></div>
-    </section>
+
 
     <!-- Диаграммы (сворачиваемый раздел) -->
     <section class="panel">
@@ -327,7 +323,9 @@ tbody tr:hover td{background:var(--panel2)}
         <label><input type="checkbox" data-chart="scaleCount"> Кол-во машин по масштабу</label>
         <label><input type="checkbox" data-chart="scaleSum"> Траты по масштабу</label>
         <label><input type="checkbox" data-chart="store"> По месту покупки</label>
-        <label><input type="checkbox" data-chart="maker"> По производителю</label>
+        <label><input type="checkbox" data-chart="maker"> Траты по производителю</label>
+        <label><input type="checkbox" data-chart="makerCount"> Кол-во машин по производителю</label>
+        <label><input type="checkbox" data-chart="storeCount"> Кол-во заказов по месту покупки</label>
       </div>
       <div class="chart-range">
         <label>С: <input type="date" id="rangeFrom"></label>
@@ -539,6 +537,8 @@ const state = {
     scaleSum: { on: true },
     store: { on: true },
     maker: { on: true },
+    makerCount: { on: true },
+    storeCount: { on: true },
   },
 };
 
@@ -731,10 +731,20 @@ function computeStats() {
 
   const inCaseCount = cars.filter((c) => c.inCase === 'Да').length;
 
+  // Самая старая и самая новая машинка по дате покупки
+  let oldest = null, newest = null;
+  for (const c of cars) {
+    if (!c.date) continue;
+    if (!oldest || c.date < oldest.date) oldest = c;
+    if (!newest || c.date > newest.date) newest = c;
+  }
+
   return {
     total, totalSpent, avg, msrpTotal, msrpTotalRub, vsMsrp,
     spentThisMonth, spentLast30,
     byScale, byMaker, byStore, mostExpensive, inCaseCount,
+    oldest: oldest ? { car: oldest, days: daysOwned(oldest) } : null,
+    newest: newest ? { car: newest, days: daysOwned(newest) } : null,
   };
 }
 
@@ -844,6 +854,16 @@ function renderCards() {
       value: diffStr,
       cls: diff > 0 ? 'diff-pos' : 'diff-neg',
     },
+    {
+      label: s.oldest ? `Самая старая: ${escapeHtml(fullName(s.oldest.car))}` : 'Самая старая',
+      value: s.oldest ? `${s.oldest.days} ${plural(s.oldest.days, 'день', 'дня', 'дней')}` : '—',
+    },
+    {
+      label: s.newest ? `Самая новая: ${escapeHtml(fullName(s.newest.car))}` : 'Самая новая',
+      value: s.newest ? `${s.newest.days} ${plural(s.newest.days, 'день', 'дня', 'дней')}` : '—',
+    },
+    { label: 'Машинок 1:18', value: (s.byScale['1:18'] || {}).count || 0 },
+    { label: 'Машинок 1:64', value: (s.byScale['1:64'] || {}).count || 0 },
   ];
   $('#cards').innerHTML = items
     .map(
@@ -853,23 +873,7 @@ function renderCards() {
     .join('');
 }
 
-function renderScale() {
-  const { byScale, byMaker, inCaseCount } = computeStats();
-  const el = $('#scaleBreakdown');
-  if (!state.cars.length) {
-    el.innerHTML = '<p class="empty">Пока пусто</p>';
-    return;
-  }
-  const chips = Object.entries(byScale)
-    .map(([k, v]) => `<span class="chip">${escapeHtml(k)}: <b>${v.count}</b> шт · ${formatMoney(v.sum)}</span>`)
-    .join('');
-  const makers = Object.entries(byMaker)
-    .map(([k, v]) => `<span class="chip">${escapeHtml(k)}: <b>${v.count}</b> шт · ${formatMoney(v.sum)}</span>`)
-    .join('');
-  el.innerHTML =
-    chips + makers +
-    `<span class="chip">📦 Под кейсом: <b>${inCaseCount}</b> из ${state.cars.length}</span>`;
-}
+
 
 // ---------- Диаграммы ----------
 function barChart(title, rows, money) {
@@ -951,6 +955,16 @@ function renderCharts() {
   const makerRows = Object.entries(s.byMaker).map(([k, v]) => ({ label: k, value: Math.round(v.sum) }));
   if (cfg.maker.on && makerRows.length) {
     boxes.push(hBarChart('Траты по производителю', makerRows, true));
+  }
+
+  const makerCountRows = Object.entries(s.byMaker).map(([k, v]) => ({ label: k, value: v.count }));
+  if (cfg.makerCount && cfg.makerCount.on && makerCountRows.length) {
+    boxes.push(hBarChart('Количество машинок по производителю', makerCountRows, false));
+  }
+
+  const storeCountRows = Object.entries(s.byStore).map(([k, v]) => ({ label: k, value: v.count }));
+  if (cfg.storeCount && cfg.storeCount.on && storeCountRows.length) {
+    boxes.push(hBarChart('Количество заказов по месту покупки', storeCountRows, false));
   }
 
   el.innerHTML = boxes.length
@@ -1050,7 +1064,6 @@ function renderTable() {
 
 function render() {
   renderCards();
-  renderScale();
   renderCharts();
   renderMakerOptions();
   renderTable();
@@ -1398,7 +1411,13 @@ function syncHeaders() {
 
 async function apiCall(url, opts) {
   const resp = await fetch(url, opts);
-  if (!resp.ok) throw new Error('HTTP ' + resp.status);
+  if (!resp.ok) {
+    let msg = 'HTTP ' + resp.status;
+    if (resp.status === 404) msg += ' — скорее всего у токена нет доступа к гистам: нужен Classic-токен с галочкой «gist»';
+    if (resp.status === 401) msg += ' — токен недействителен или скопирован с ошибкой';
+    if (resp.status === 403) msg += ' — токену запрещены нужные права';
+    throw new Error(msg);
+  }
   return resp.json();
 }
 
