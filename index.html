@@ -312,6 +312,13 @@ tbody tr:hover td{background:var(--panel2)}
   min-width:2px;
 }
 .hbar-val{white-space:nowrap;font-size:12.5px}
+.heat-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;max-width:420px}
+.heat-cell{position:relative;aspect-ratio:1;border-radius:4px;background:var(--panel);display:flex;align-items:center;justify-content:center;font-size:11px;color:var(--muted)}
+.heat-cell.has{color:#fff;font-weight:600}
+.heat-day{position:absolute;top:2px;left:4px;font-size:9px;font-weight:400;color:var(--muted)}
+.heat-cell.has .heat-day{color:rgba(255,255,255,.75)}
+.heat-legend{display:flex;align-items:center;gap:6px;margin-top:10px;font-size:12px;color:var(--muted)}
+.heat-legend .heat-cell{width:14px;height:14px;aspect-ratio:auto}
 .diff-pos{color:var(--danger)}
 .diff-neg{color:#3fb56f}
 .rate-row{display:flex;gap:8px}
@@ -351,6 +358,7 @@ tbody tr:hover td{background:var(--panel2)}
         <label><input type="checkbox" data-chart="maker"> Траты по производителю</label>
         <label><input type="checkbox" data-chart="makerCount"> Кол-во машин по производителю</label>
         <label><input type="checkbox" data-chart="storeCount"> Кол-во заказов по месту покупки</label>
+        <label><input type="checkbox" data-chart="heatmap"> Тепловая карта покупок</label>
       </div>
       <div class="chart-range">
         <label>С: <input type="date" id="rangeFrom"></label>
@@ -566,6 +574,7 @@ const state = {
     maker: { on: true },
     makerCount: { on: true },
     storeCount: { on: true },
+    heatmap: { on: true },
   },
 };
 
@@ -732,6 +741,55 @@ function anniversaryInfo(received, now = new Date()) {
   };
 }
 
+const MILESTONES = [7, 30, 50, 100, 200, 365, 500, 730, 1000];
+
+function milestoneInfo(received, now = new Date()) {
+  if (!received) return null;
+  const receivedDate = new Date(received + 'T00:00:00');
+  if (isNaN(receivedDate.getTime())) return null;
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const days = Math.floor((today - receivedDate) / 86400000);
+  if (days < 0) return null;
+
+  const passed = MILESTONES.filter((m) => days >= m);
+  const last = passed.length ? passed[passed.length - 1] : null;
+  const next = MILESTONES.find((m) => m > days) || null;
+
+  // Прогресс отсчитывается от получения (0%), а не от предыдущей вехи
+  let progress = 100;
+  if (next) {
+    progress = Math.floor((days / next) * 100);
+  }
+  return {
+    days,
+    last,
+    next,
+    daysToNext: next ? next - days : 0,
+    progress: Math.max(0, Math.min(100, progress)),
+  };
+}
+
+function milestoneMarkup(c) {
+  const m = milestoneInfo(c.received);
+  if (!m) return '';
+  const heading = m.next
+    ? `До ${m.next} дней в гараже`
+    : `${m.last}+ дней в гараже 🏆`;
+  const note = m.next
+    ? `Сейчас ${m.days} ${plural(m.days, 'день', 'дня', 'дней')} · осталось ${m.daysToNext} ${plural(m.daysToNext, 'день', 'дня', 'дней')}`
+    : `Сейчас ${m.days} ${plural(m.days, 'день', 'дня', 'дней')} с получения`;
+  return `<div class="anniversary-heading" style="margin-top:12px">
+      <strong>${heading}</strong>
+      <span>${m.next ? `${m.progress}%` : 'Готово'}</span>
+    </div>
+    <div class="anniversary-track" role="progressbar"
+         aria-label="Прогресс до следующей даты владения"
+         aria-valuemin="0" aria-valuemax="100" aria-valuenow="${m.progress}">
+      <span style="width:${m.progress}%"></span>
+    </div>
+    <p class="rate-note">${escapeHtml(note)}</p>`;
+}
+
 function monthSeries(from, to) {
   const fromD = from ? new Date(from) : null;
   const toD = to ? new Date(to) : null;
@@ -813,6 +871,23 @@ function computeStats() {
 
   const inCaseCount = cars.filter((c) => c.inCase === 'Да').length;
 
+  // Темп пополнения: машинок в месяц и дней между покупками
+  const purchaseDates = cars
+    .map((c) => c.purchased)
+    .filter(Boolean)
+    .sort();
+  const pace = { count: purchaseDates.length, perMonth: 0, avgGapDays: null };
+  if (purchaseDates.length) {
+    const first = new Date(purchaseDates[0]);
+    const last = new Date(purchaseDates[purchaseDates.length - 1]);
+    const months = (last - first) / (30.44 * 86400000);
+    pace.perMonth = months >= 1 ? purchaseDates.length / months : purchaseDates.length;
+    if (purchaseDates.length > 1) {
+      const span = new Date(purchaseDates[purchaseDates.length - 1]) - new Date(purchaseDates[0]);
+      pace.avgGapDays = Math.round(span / 86400000 / (purchaseDates.length - 1));
+    }
+  }
+
   // Самая старая по дате покупки; самую новую ищем среди уже полученных
   let oldest = null, newest = null;
   for (const c of cars) {
@@ -823,7 +898,7 @@ function computeStats() {
 
   return {
     total, totalSpent, avg, msrpTotal, msrpTotalRub, vsMsrp,
-    spentThisMonth, spentLast30,
+    spentThisMonth, spentLast30, pace,
     byScale, byMaker, byStore, mostExpensive, inCaseCount,
     oldest: oldest ? { car: oldest, days: daysOwned(oldest) } : null,
     newest: newest ? { car: newest, days: daysOwned(newest) } : null,
@@ -958,6 +1033,16 @@ function renderCards() {
     },
     { label: 'Машинок 1:18', value: (s.byScale['1:18'] || {}).count || 0 },
     { label: 'Машинок 1:64', value: (s.byScale['1:64'] || {}).count || 0 },
+    {
+      label: 'Темп пополнения',
+      value: s.pace.perMonth ? `${s.pace.perMonth.toFixed(1)} / мес` : '—',
+    },
+    {
+      label: 'Дней между покупками',
+      value: s.pace.avgGapDays !== null
+        ? `${s.pace.avgGapDays} ${plural(s.pace.avgGapDays, 'день', 'дня', 'дней')}`
+        : '—',
+    },
   ];
   $('#cards').innerHTML = items
     .map(
@@ -1018,6 +1103,110 @@ function hBarChart(title, rows, money) {
   return `<div class="chart-box"><h3>${escapeHtml(title)}</h3><div class="hbars">${rowsHtml}</div></div>`;
 }
 
+function heatColor(t) {
+  // t: 0..1 — доля от максимума; тёмно-синий → оранжевый → жёлтый
+  const stops = [
+    [38, 48, 61],    // var(--line)
+    [255, 92, 57],   // var(--accent)
+    [255, 176, 32],  // var(--accent2)
+  ];
+  const seg = t < 0.5 ? 0 : 1;
+  const k = t < 0.5 ? t * 2 : (t - 0.5) * 2;
+  const [a, b] = [stops[seg], stops[seg + 1]];
+  const mix = a.map((v, i) => Math.round(v + (b[i] - v) * k));
+  return `rgb(${mix[0]},${mix[1]},${mix[2]})`;
+}
+
+const HEAT_METRICS = {
+  weekday: { label: 'По дням недели', on: true },
+  month: { label: 'По месяцам', on: true },
+  year: { label: 'По годам', on: true },
+};
+
+function heatLegend(max) {
+  const legend = [0, 0.5, 1].map((t) => `<div class="heat-cell" style="background:${heatColor(t)}"></div>`).join('');
+  return `<div class="heat-legend">меньше ${legend} больше · максимум ${max}</div>`;
+}
+
+function heatWeekdayChart() {
+  const names = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
+  const counts = new Array(7).fill(0);
+  for (const c of state.cars) {
+    if (!c.purchased) continue;
+    const d = new Date(c.purchased + 'T00:00:00');
+    if (isNaN(d.getTime())) continue;
+    counts[(d.getDay() + 6) % 7]++;
+  }
+  const max = Math.max(...counts, 1);
+  const cells = counts.map((n, i) => {
+    const style = n ? `background:${heatColor(n / max)}` : '';
+    const cls = n ? 'heat-cell has' : 'heat-cell';
+    const title = `${names[i]}: ${n} ${plural(n, 'покупка', 'покупки', 'покупок')}`;
+    return `<div class="${cls}" style="${style}" title="${escapeHtml(title)}"><span class="heat-day">${names[i]}</span>${n || ''}</div>`;
+  });
+  return `<div class="chart-box"><h3>Покупки по дням недели</h3>
+    <div class="heat-grid">${cells.join('')}</div>
+    ${heatLegend(max)}
+  </div>`;
+}
+
+function heatMonthChart() {
+  const counts = new Array(12).fill(0);
+  for (const c of state.cars) {
+    if (!c.purchased) continue;
+    const m = Number(String(c.purchased).slice(5, 7));
+    if (m >= 1 && m <= 12) counts[m - 1]++;
+  }
+  const max = Math.max(...counts, 1);
+  const cells = counts.map((n, i) => {
+    const style = n ? `background:${heatColor(n / max)}` : '';
+    const cls = n ? 'heat-cell has' : 'heat-cell';
+    const title = `${i + 1}-й месяц: ${n} ${plural(n, 'покупка', 'покупки', 'покупок')}`;
+    return `<div class="${cls}" style="${style}" title="${escapeHtml(title)}"><span class="heat-day">${i + 1}</span>${n || ''}</div>`;
+  });
+  return `<div class="chart-box"><h3>Покупки по месяцам года</h3>
+    <div class="heat-grid">${cells.join('')}</div>
+    ${heatLegend(max)}
+  </div>`;
+}
+
+function heatYearChart() {
+  const counts = {};
+  for (const c of state.cars) {
+    const y = String(c.purchased || '').slice(0, 4);
+    if (!y) continue;
+    counts[y] = (counts[y] || 0) + 1;
+  }
+  const years = Object.keys(counts).sort();
+  if (!years.length) {
+    return `<div class="chart-box"><h3>Покупки по годам</h3><p class="empty">Нет данных о датах покупок.</p></div>`;
+  }
+  const max = Math.max(...years.map((y) => counts[y]), 1);
+  const cells = years.map((y) => {
+    const n = counts[y];
+    const style = `background:${heatColor(n / max)}`;
+    const title = `${y} год: ${n} ${plural(n, 'покупка', 'покупки', 'покупок')}`;
+    return `<div class="heat-cell has" style="${style}" title="${escapeHtml(title)}"><span class="heat-day">${y}</span>${n}</div>`;
+  });
+  return `<div class="chart-box"><h3>Покупки по годам</h3>
+    <div class="heat-grid">${cells.join('')}</div>
+    ${heatLegend(max)}
+  </div>`;
+}
+
+function heatmapChart() {
+  const boxes = [];
+  if (HEAT_METRICS.weekday.on) boxes.push(heatWeekdayChart());
+  if (HEAT_METRICS.month.on) boxes.push(heatMonthChart());
+  if (HEAT_METRICS.year.on) boxes.push(heatYearChart());
+  if (!boxes.length) return '';
+  return `<div class="chart-box"><h3>Тепловая карта покупок</h3>
+    <div class="chart-controls">${Object.entries(HEAT_METRICS)
+      .map(([k, m]) => `<label><input type="checkbox" data-heat="${k}" ${m.on ? 'checked' : ''}> ${m.label}</label>`)
+      .join('')}</div>
+  </div>${boxes.join('')}`;
+}
+
 function renderCharts() {
   const el = $('#charts');
   const cfg = state.charts;
@@ -1059,6 +1248,16 @@ function renderCharts() {
   const storeCountRows = Object.entries(s.byStore).map(([k, v]) => ({ label: k, value: v.count }));
   if (cfg.storeCount && cfg.storeCount.on && storeCountRows.length) {
     boxes.push(hBarChart('Количество заказов по месту покупки', storeCountRows, false));
+  }
+
+  if (cfg.heatmap && cfg.heatmap.on) {
+    boxes.push(heatmapChart());
+    document.querySelectorAll('[data-heat]').forEach((cb) => {
+      cb.addEventListener('change', () => {
+        HEAT_METRICS[cb.dataset.heat].on = cb.checked;
+        renderCharts();
+      });
+    });
   }
 
   el.innerHTML = boxes.length
@@ -1309,8 +1508,11 @@ function openDetail(id) {
           <span style="width:${anniversary.progress}%"></span>
         </div>
         <p class="rate-note">Дата: ${escapeHtml(formatDate(anniversary.date))} · пройдено ${anniversary.progress}% года</p>
+        ${milestoneMarkup(c)}
       </section>`
-    : '';
+    : milestoneMarkup(c)
+      ? `<section class="anniversary-card">${milestoneMarkup(c)}</section>`
+      : '';
 
   $('#detailBody').innerHTML =
     `<h2>${escapeHtml(fullName(c))} ${c.color ? `<span class="detail-color">${escapeHtml(c.color)}</span>` : ''}</h2>` +
