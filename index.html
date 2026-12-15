@@ -224,6 +224,31 @@ tbody tr:hover td{background:var(--panel2)}
   border-bottom:1px solid var(--line);
 }
 .detail-table td{padding:7px 0;border-bottom:1px solid var(--line)}
+.anniversary-card{
+  margin-top:16px;
+  padding:14px;
+  background:var(--panel2);
+  border:1px solid var(--line);
+  border-radius:12px;
+}
+.anniversary-card h3{margin:0 0 10px;font-size:15px}
+.anniversary-heading{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
+.anniversary-heading span{color:var(--accent2);font-weight:600;text-align:right}
+.anniversary-track{
+  height:8px;
+  margin-top:10px;
+  overflow:hidden;
+  background:var(--line);
+  border-radius:999px;
+}
+.anniversary-track span{
+  display:block;
+  height:100%;
+  background:linear-gradient(90deg,var(--accent),var(--accent2));
+  border-radius:inherit;
+  transition:width .3s ease;
+}
+.anniversary-card .rate-note{margin:8px 0 0}
 #chartsBody{margin-top:14px}
 .chart-controls{
   display:flex;
@@ -666,6 +691,45 @@ function msrpRub(c) {
 function daysOwned(c) {
   if (!c.received) return null;
   return Math.max(0, Math.floor((Date.now() - new Date(c.received).getTime()) / 86400000));
+}
+
+function anniversaryInfo(received, now = new Date()) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(received || ''));
+  if (!match) return null;
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const receivedDate = Date.UTC(year, month - 1, day);
+  const parsedReceived = new Date(receivedDate);
+  if (
+    parsedReceived.getUTCFullYear() !== year ||
+    parsedReceived.getUTCMonth() !== month - 1 ||
+    parsedReceived.getUTCDate() !== day
+  ) return null;
+
+  const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  if (today < receivedDate) return null;
+
+  const anniversaryDate = (years) => {
+    const targetYear = year + years;
+    const lastDay = new Date(Date.UTC(targetYear, month, 0)).getUTCDate();
+    return Date.UTC(targetYear, month - 1, Math.min(day, lastDay));
+  };
+
+  let years = new Date(today).getUTCFullYear() - year;
+  if (anniversaryDate(years) < today) years++;
+  years = Math.max(1, years);
+
+  const previousDate = anniversaryDate(years - 1);
+  const nextDate = anniversaryDate(years);
+  const progress = Math.floor(((today - previousDate) / (nextDate - previousDate)) * 100);
+  return {
+    years,
+    date: new Date(nextDate).toISOString().slice(0, 10),
+    daysLeft: Math.ceil((nextDate - today) / 86400000),
+    progress: Math.max(0, Math.min(100, progress)),
+  };
 }
 
 function monthSeries(from, to) {
@@ -1231,13 +1295,31 @@ function openDetail(id) {
   const d = daysOwned(c);
   if (d !== null) rows.push(['Владение', `${d} ${plural(d, 'день', 'дня', 'дней')} с получения`]);
 
+  const anniversary = anniversaryInfo(c.received);
+  const anniversaryMarkup = anniversary
+    ? `<section class="anniversary-card">
+        <h3>Памятные даты с машинкой</h3>
+        <div class="anniversary-heading">
+          <strong>${anniversary.years} ${plural(anniversary.years, 'год', 'года', 'лет')} с получения</strong>
+          <span>${anniversary.daysLeft === 0 ? 'Сегодня!' : `через ${anniversary.daysLeft} ${plural(anniversary.daysLeft, 'день', 'дня', 'дней')}`}</span>
+        </div>
+        <div class="anniversary-track" role="progressbar"
+             aria-label="Прогресс до годовщины"
+             aria-valuemin="0" aria-valuemax="100" aria-valuenow="${anniversary.progress}">
+          <span style="width:${anniversary.progress}%"></span>
+        </div>
+        <p class="rate-note">Дата: ${escapeHtml(formatDate(anniversary.date))} · пройдено ${anniversary.progress}% года</p>
+      </section>`
+    : '';
+
   $('#detailBody').innerHTML =
     `<h2>${escapeHtml(fullName(c))} ${c.color ? `<span class="detail-color">${escapeHtml(c.color)}</span>` : ''}</h2>` +
     '<table class="detail-table">' +
     rows
       .map(([k, v]) => `<tr><th>${escapeHtml(k)}</th><td>${v.startsWith('<span') ? v : escapeHtml(v)}</td></tr>`)
       .join('') +
-    '</table>';
+    '</table>' +
+    anniversaryMarkup;
 
   $('#detailModal').classList.remove('hidden');
 }
@@ -1363,7 +1445,7 @@ $('#fetchRateBtn').addEventListener('click', async () => {
     const rate = data && data.Valute && data.Valute.USD && data.Valute.USD.Value;
     if (!rate) throw new Error('В архиве нет курса USD на эту дату');
     const rateDate = data.Date ? String(data.Date).slice(0, 10) : purchaseDate;
-    const value = Number(rate).toFixed(4);
+    const value = Number(rate).toFixed(2);
     $('#fRate').value = value;
     $('#rateStatus').textContent = `Курс ЦБ РФ на ${formatDate(rateDate)}: ${value} ₽/$`;
     toast('Курс загружен: ' + value + ' ₽/$');
